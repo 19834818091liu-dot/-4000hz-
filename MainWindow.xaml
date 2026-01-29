@@ -1,0 +1,170 @@
+﻿<Window x:Class="采样率验证.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:oxy="http://oxyplot.org/wpf"
+        mc:Ignorable="d"
+        Title="呼吸信号监视器" 
+        Height="700" Width="1200"
+        WindowStartupLocation="CenterScreen">
+
+    <Window.Resources>
+        <Style x:Key="CardStyle" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#DDDDDD"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Margin" Value="5"/>
+        </Style>
+
+        <Style x:Key="ButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#007ACC"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Padding" Value="10 5"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+
+        <Style x:Key="DisconnectButtonStyle" TargetType="Button" BasedOn="{StaticResource ButtonStyle}">
+            <Setter Property="Background" Value="#DC5050"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Background="#F5F5F5">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 控制面板 -->
+        <Border Grid.Row="0" Style="{StaticResource CardStyle}" Background="#F8F8F8">
+            <Grid Margin="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="120"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="120"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="100"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Text="串口:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                <ComboBox x:Name="cmbPorts" Grid.Column="1" Height="30" VerticalAlignment="Center"/>
+
+                <TextBlock Grid.Column="2" Text="波特率:" VerticalAlignment="Center" Margin="10,0,5,0"/>
+                <ComboBox x:Name="cmbBaudRate" Grid.Column="3" Height="30" VerticalAlignment="Center" SelectedIndex="2">
+                    <ComboBoxItem Content="115200"/>
+                    <ComboBoxItem Content="230400"/>
+                    <ComboBoxItem Content="921600"/>
+                    <ComboBoxItem Content="1000000"/>
+                </ComboBox>
+
+                <Button x:Name="btnRefresh" Grid.Column="4" Content="刷新" Width="60" Height="30" 
+                        Margin="10,0,5,0" Click="BtnRefresh_Click"/>
+
+                <Button x:Name="btnConnect" Grid.Column="5" Content="连接" Width="80" Height="30"
+                        Style="{StaticResource ButtonStyle}" Click="BtnConnect_Click"/>
+
+                <StackPanel Grid.Column="7" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock x:Name="txtDataCount" Text="数据点数: 0" VerticalAlignment="Center" 
+                               FontWeight="Bold" Foreground="#007ACC" Margin="0,0,20,0"/>
+                    <TextBlock x:Name="txtDataRate" Text="采样率: 0 Hz" VerticalAlignment="Center"
+                               FontWeight="Bold" Foreground="#007ACC"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 滤波器参数控制（需要修改为包含两个滤波器） -->
+        <Border Grid.Row="1" Style="{StaticResource CardStyle}" Margin="5" Background="#E8F4FF">
+            <Grid Margin="10">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- 呼吸滤波器 -->
+                <Border Grid.Row="0" Background="#E8F6FF" Padding="10" Margin="0,0,0,5">
+                    <StackPanel>
+                        <TextBlock Text="呼吸滤波器 (0.05-0.5Hz)" FontWeight="Bold" 
+                               Foreground="#1E90FF" Margin="0,0,0,5"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="低截止:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <Slider x:Name="sliderBreathLowFreq" Width="150" Minimum="0.05" Maximum="0.5" 
+                                Value="0.1" TickFrequency="0.05" IsSnapToTickEnabled="True"/>
+                            <TextBlock x:Name="txtBreathLowFreq" Text="0.10 Hz" VerticalAlignment="Center" 
+                                   Margin="5,0,20,0" Width="60"/>
+
+                            <TextBlock Text="高截止:" VerticalAlignment="Center" Margin="20,0,5,0"/>
+                            <Slider x:Name="sliderBreathHighFreq" Width="150" Minimum="0.2" Maximum="5.0" 
+                                Value="0.5" TickFrequency="0.1" IsSnapToTickEnabled="True"/>
+                            <TextBlock x:Name="txtBreathHighFreq" Text="0.50 Hz" VerticalAlignment="Center" 
+                                   Margin="5,0,20,0" Width="60"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 血流滤波器 -->
+                <Border Grid.Row="1" Background="#FFE8E8" Padding="10" Margin="0,5,0,5">
+                    <StackPanel>
+                        <TextBlock Text="血流滤波器 (0.8-3.0Hz)" FontWeight="Bold" 
+                               Foreground="#DC3545" Margin="0,0,0,5"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="低截止:" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <Slider x:Name="sliderBloodLowFreq" Width="150" Minimum="0.1" Maximum="5.0" 
+                                Value="0.8" TickFrequency="0.1" IsSnapToTickEnabled="True"/>
+                            <TextBlock x:Name="txtBloodLowFreq" Text="0.8 Hz" VerticalAlignment="Center" 
+                                   Margin="5,0,20,0" Width="60"/>
+
+                            <TextBlock Text="高截止:" VerticalAlignment="Center" Margin="20,0,5,0"/>
+                            <Slider x:Name="sliderBloodHighFreq" Width="150" Minimum="1.0" Maximum="5.0" 
+                                Value="3.0" TickFrequency="0.1" IsSnapToTickEnabled="True"/>
+                            <TextBlock x:Name="txtBloodHighFreq" Text="3.0 Hz" VerticalAlignment="Center" 
+                                   Margin="5,0,20,0" Width="60"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 应用按钮 -->
+                <Button x:Name="btnApplyFilter" Grid.Row="2" Content="应用滤波器参数" 
+                    Width="120" Height="30" HorizontalAlignment="Right" Margin="0,10,0,0"
+                    Style="{StaticResource ButtonStyle}" Click="BtnApplyFilter_Click"/>
+            </Grid>
+        </Border>
+
+        <!-- 呼吸波形图表 -->
+        <Border Grid.Row="2" Style="{StaticResource CardStyle}" Margin="5,0,5,5">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Text="呼吸信号波形" FontSize="14" FontWeight="Bold" 
+                       Foreground="#1E90FF" Margin="10,10,10,5"/>
+
+                <oxy:PlotView x:Name="breathPlotView" Grid.Row="1" Margin="10"/>
+            </Grid>
+        </Border>
+
+        <!-- 血流波形图表（新增） -->
+        <Border Grid.Row="3" Style="{StaticResource CardStyle}" Margin="5,0,5,5">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Text="血流信号波形" FontSize="14" FontWeight="Bold" 
+                       Foreground="#DC3545" Margin="10,10,10,5"/>
+
+                <oxy:PlotView x:Name="bloodPlotView" Grid.Row="1" Margin="10"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
