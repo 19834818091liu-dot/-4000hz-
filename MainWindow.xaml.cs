@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -26,18 +27,45 @@ namespace 采样率验证
         private CancellationTokenSource cts;
         private readonly object dataLock = new object();
 
-        // 数据缓冲区 - 存储原始数据和滤波后数据
+        // 数据缓冲区
         private List<DataPoint> rawDataBuffer = new List<DataPoint>(100000);
-        private List<DataPoint> breathFilteredBuffer = new List<DataPoint>(100000);  // 呼吸信号
-        private List<DataPoint> bloodFilteredBuffer = new List<DataPoint>(100000);   // 血流信号
+        private List<DataPoint> downsampledBuffer = new List<DataPoint>(100000);
+        private List<DataPoint> breathFilteredBuffer = new List<DataPoint>(100000);
+        private List<DataPoint> bloodFilteredBuffer = new List<DataPoint>(100000);
         private long totalDataPoints = 0;
+
+        // 降采样参数
+        private const int DownsampleFactor = 200;
+        private List<double> downsampleAccumulator = new List<double>();
+        private DateTime downsampleStartTime = DateTime.Now;
 
         // 绘图
         private PlotModel breathPlotModel;
         private PlotModel bloodPlotModel;
-        private LineSeries breathSeries;   // 呼吸信号
-        private LineSeries bloodSeries;    // 血流信号
-        private const int MaxDisplayPoints = 50000;
+        private LineSeries breathSeries;
+        private LineSeries bloodSeries;
+        private const int MaxDisplayPoints = 10000;
+
+        // 坐标轴固定范围
+        private double breathXMin = 0;
+        private double breathXMax = 30; // 默认显示30秒
+        private double breathYMin = -5;
+        private double breathYMax = 5;
+
+        private double bloodXMin = 0;
+        private double bloodXMax = 30; // 默认显示30秒
+        private double bloodYMin = -5;
+        private double bloodYMax = 5;
+
+        // 显示窗口和缩放参数
+        private double breathDisplayWindow = 30; // 呼吸信号显示窗口大小（秒）
+        private double bloodDisplayWindow = 30;  // 血流信号显示窗口大小（秒）
+
+        // Y轴缩放参数 - 存储Y轴的缩放中心和范围
+        private double breathYCenter = 0;  // Y轴中心点
+        private double breathYRange = 10;   // Y轴范围 (从-2到2，范围是4)
+        private double bloodYCenter = 0;   // Y轴中心点
+        private double bloodYRange = 10;   // Y轴范围 (从-5到5，范围是10)
 
         // 采样率计算
         private Queue<DateTime> sampleTimes = new Queue<DateTime>();
@@ -47,9 +75,9 @@ namespace 采样率验证
         private long lastDataCount = 0;
 
         // 滤波器
-        private ButterworthBandpassFilter breathFilter;    // 呼吸滤波器
-        private ButterworthBandpassFilter bloodFilter;     // 血流滤波器
-        private double samplingRate = 4000; // 默认采样率，会动态调整
+        private ButterworthBandpassFilter breathFilter;
+        private ButterworthBandpassFilter bloodFilter;
+        private const double DownsampledRate = 20.0;
 
         // 性能计时器
         private DispatcherTimer updateTimer;
@@ -59,14 +87,13 @@ namespace 采样率验证
             InitializeComponent();
 
             // 初始化滤波器
-            // 呼吸滤波器：0.1-0.5Hz
-            breathFilter = new ButterworthBandpassFilter(0.1, 0.5, samplingRate, 4);
-            // 血流滤波器：0.8-3.0Hz
-            bloodFilter = new ButterworthBandpassFilter(0.8, 3.0, samplingRate, 4);
+            breathFilter = new ButterworthBandpassFilter(0.1, 0.5, DownsampledRate, 4);
+            bloodFilter = new ButterworthBandpassFilter(0.8, 3.0, DownsampledRate, 4);
 
             InitializePlots();
             InitializeTimer();
             InitializeSliderEvents();
+            InitializeMouseWheelZoom();
             RefreshPorts();
         }
 
@@ -77,10 +104,10 @@ namespace 采样率验证
             {
                 Title = "呼吸信号",
                 Background = OxyColors.White,
-                PlotAreaBorderColor = OxyColors.LightGray
+                PlotAreaBorderColor = OxyColors.LightGray,
+                IsLegendVisible = false
             };
 
-            // X轴 - 时间（秒）
             breathPlotModel.Axes.Add(new LinearAxis
             {
                 Position = AxisPosition.Bottom,
@@ -88,10 +115,14 @@ namespace 采样率验证
                 MajorGridlineStyle = LineStyle.Solid,
                 MinorGridlineStyle = LineStyle.Dot,
                 MajorGridlineColor = OxyColor.FromArgb(40, 0, 0, 0),
-                MinorGridlineColor = OxyColor.FromArgb(20, 0, 0, 0)
+                MinorGridlineColor = OxyColor.FromArgb(20, 0, 0, 0),
+                IsPanEnabled = false,  // 禁用X轴平移
+                IsZoomEnabled = false, // 禁用X轴缩放
+                MinimumRange = 0.1,
+                MajorStep = 1,              // 主刻度间隔1秒
+                StringFormat = "0"          // 格式化为整数
             });
 
-            // Y轴 - 幅度
             breathPlotModel.Axes.Add(new LinearAxis
             {
                 Position = AxisPosition.Left,
@@ -100,14 +131,15 @@ namespace 采样率验证
                 MinorGridlineStyle = LineStyle.Dot,
                 MajorGridlineColor = OxyColor.FromArgb(40, 0, 0, 0),
                 MinorGridlineColor = OxyColor.FromArgb(20, 0, 0, 0),
-                Minimum = -2,
-                Maximum = 2
+                IsPanEnabled = false,  // 禁用Y轴平移
+                IsZoomEnabled = false, // 禁用Y轴缩放
+                MinimumRange = 0.1
             });
 
             breathSeries = new LineSeries
             {
                 Title = "呼吸信号",
-                Color = OxyColor.FromRgb(30, 144, 255), // 蓝色
+                Color = OxyColor.FromRgb(30, 144, 255),
                 StrokeThickness = 1.5,
                 MarkerType = MarkerType.None
             };
@@ -120,10 +152,10 @@ namespace 采样率验证
             {
                 Title = "血流信号",
                 Background = OxyColors.White,
-                PlotAreaBorderColor = OxyColors.LightGray
+                PlotAreaBorderColor = OxyColors.LightGray,
+                IsLegendVisible = false
             };
 
-            // X轴 - 时间（秒）
             bloodPlotModel.Axes.Add(new LinearAxis
             {
                 Position = AxisPosition.Bottom,
@@ -131,10 +163,15 @@ namespace 采样率验证
                 MajorGridlineStyle = LineStyle.Solid,
                 MinorGridlineStyle = LineStyle.Dot,
                 MajorGridlineColor = OxyColor.FromArgb(40, 0, 0, 0),
-                MinorGridlineColor = OxyColor.FromArgb(20, 0, 0, 0)
+                MinorGridlineColor = OxyColor.FromArgb(20, 0, 0, 0),
+                IsPanEnabled = false,  // 禁用X轴平移
+                IsZoomEnabled = false, // 禁用X轴缩放
+                MinimumRange = 0.1,
+                // 添加这两行：
+                MajorStep = 1,              // 主刻度间隔1秒
+                StringFormat = "0"          // 格式化为整数
             });
 
-            // Y轴 - 幅度
             bloodPlotModel.Axes.Add(new LinearAxis
             {
                 Position = AxisPosition.Left,
@@ -143,14 +180,15 @@ namespace 采样率验证
                 MinorGridlineStyle = LineStyle.Dot,
                 MajorGridlineColor = OxyColor.FromArgb(40, 0, 0, 0),
                 MinorGridlineColor = OxyColor.FromArgb(20, 0, 0, 0),
-                Minimum = -5,
-                Maximum = 5
+                IsPanEnabled = false,  // 禁用Y轴平移
+                IsZoomEnabled = false, // 禁用Y轴缩放
+                MinimumRange = 0.1
             });
 
             bloodSeries = new LineSeries
             {
                 Title = "血流信号",
-                Color = OxyColor.FromRgb(220, 53, 69), // 红色
+                Color = OxyColor.FromRgb(220, 53, 69),
                 StrokeThickness = 1.5,
                 MarkerType = MarkerType.None
             };
@@ -170,7 +208,6 @@ namespace 采样率验证
 
         private void InitializeSliderEvents()
         {
-            // 呼吸滤波器滑块
             sliderBreathLowFreq.ValueChanged += (s, e) => {
                 txtBreathLowFreq.Text = $"{sliderBreathLowFreq.Value:F2} Hz";
             };
@@ -179,7 +216,6 @@ namespace 采样率验证
                 txtBreathHighFreq.Text = $"{sliderBreathHighFreq.Value:F2} Hz";
             };
 
-            // 血流滤波器滑块
             sliderBloodLowFreq.ValueChanged += (s, e) => {
                 txtBloodLowFreq.Text = $"{sliderBloodLowFreq.Value:F1} Hz";
             };
@@ -189,13 +225,99 @@ namespace 采样率验证
             };
         }
 
+        private void InitializeMouseWheelZoom()
+        {
+            // 配置PlotView的鼠标滚轮缩放行为
+            breathPlotView.MouseWheel += PlotView_MouseWheel;
+            bloodPlotView.MouseWheel += PlotView_MouseWheel;
+
+            // 添加双击重置
+            breathPlotView.MouseDoubleClick += (s, e) => ResetZoom(true);
+            bloodPlotView.MouseDoubleClick += (s, e) => ResetZoom(false);
+        }
+
+        private void PlotView_MouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            var plotView = sender as OxyPlot.Wpf.PlotView;
+            if (plotView == null) return;
+
+            // 确定是哪个图表
+            bool isBreathChart = plotView == breathPlotView;
+            var plotModel = isBreathChart ? breathPlotModel : bloodPlotModel;
+
+            if (plotModel == null) return;
+
+            // 计算缩放因子（滚轮向上放大，向下缩小）
+            double zoomFactor = e.Delta > 0 ? 0.8 : 1.25;
+
+            // 获取Y轴
+            var yAxis = plotModel.Axes.FirstOrDefault(a => a.Position == AxisPosition.Left) as LinearAxis;
+            if (yAxis == null) return;
+
+            // 获取鼠标位置对应的数据坐标
+            var position = e.GetPosition(plotView);
+            double mouseY = yAxis.InverseTransform(position.Y);
+
+            if (isBreathChart)
+            {
+                // *** 不再修改X轴窗口大小，固定为60秒 ***
+                // breathDisplayWindow *= zoomFactor;  // 删除或注释掉这行
+
+                // 只对Y轴进行缩放
+                double currentRange = breathYRange;
+                double newRange = currentRange * zoomFactor;
+                newRange = Math.Max(0.1, Math.Min(100, newRange));
+
+                double currentMin = breathYCenter - breathYRange / 2;
+                double currentMax = breathYCenter + breathYRange / 2;
+                double centerRatio = (mouseY - currentMin) / currentRange;
+
+                breathYCenter = mouseY - newRange / 2 + newRange * centerRatio;
+                breathYRange = newRange;
+            }
+            else
+            {
+                // *** 不再修改X轴窗口大小，固定为60秒 ***
+                // bloodDisplayWindow *= zoomFactor;  // 删除或注释掉这行
+
+                // 只对Y轴进行缩放
+                double currentRange = bloodYRange;
+                double newRange = currentRange * zoomFactor;
+                newRange = Math.Max(0.1, Math.Min(100, newRange));
+
+                double currentMin = bloodYCenter - bloodYRange / 2;
+                double currentMax = bloodYCenter + bloodYRange / 2;
+                double centerRatio = (mouseY - currentMin) / currentRange;
+
+                bloodYCenter = mouseY - newRange / 2 + newRange * centerRatio;
+                bloodYRange = newRange;
+            }
+
+            // 阻止事件继续传递
+            e.Handled = true;
+        }
+
+        private void ResetZoom(bool isBreathChart)
+        {
+            if (isBreathChart)
+            {
+
+                breathYCenter = 0;
+                breathYRange = 4;
+            }
+            else
+            {
+
+                bloodYCenter = 0;
+                bloodYRange = 10;
+            }
+        }
+
         private void BtnApplyFilter_Click(object sender, RoutedEventArgs e)
         {
-            // 获取呼吸滤波器参数
+            // 获取滤波器参数
             double breathLowFreq = sliderBreathLowFreq.Value;
             double breathHighFreq = sliderBreathHighFreq.Value;
-
-            // 获取血流滤波器参数
             double bloodLowFreq = sliderBloodLowFreq.Value;
             double bloodHighFreq = sliderBloodHighFreq.Value;
 
@@ -215,9 +337,8 @@ namespace 采样率验证
             }
 
             // 更新滤波器参数
-            double actualSamplingRate = currentSamplingRate > 0 ? currentSamplingRate : samplingRate;
-            breathFilter.Reset(breathLowFreq, breathHighFreq, actualSamplingRate);
-            bloodFilter.Reset(bloodLowFreq, bloodHighFreq, actualSamplingRate);
+            breathFilter.Reset(breathLowFreq, breathHighFreq, DownsampledRate);
+            bloodFilter.Reset(bloodLowFreq, bloodHighFreq, DownsampledRate);
 
             // 重新处理缓冲区中的数据
             lock (dataLock)
@@ -225,21 +346,18 @@ namespace 采样率验证
                 breathFilteredBuffer.Clear();
                 bloodFilteredBuffer.Clear();
 
-                // 重新处理最近的原始数据
-                if (rawDataBuffer.Count > 0)
+                if (downsampledBuffer.Count > 0)
                 {
-                    // 重置滤波器状态
-                    breathFilter.Reset(breathLowFreq, breathHighFreq, actualSamplingRate);
-                    bloodFilter.Reset(bloodLowFreq, bloodHighFreq, actualSamplingRate);
+                    breathFilter.Reset(breathLowFreq, breathHighFreq, DownsampledRate);
+                    bloodFilter.Reset(bloodLowFreq, bloodHighFreq, DownsampledRate);
 
-                    // 重新处理数据
-                    int processCount = Math.Min(rawDataBuffer.Count, 10000);
+                    int processCount = Math.Min(downsampledBuffer.Count, 5000);
                     for (int i = 0; i < processCount; i++)
                     {
-                        double rawValue = rawDataBuffer[i].Y;
-                        double breathFiltered = breathFilter.Process(rawValue);
-                        double bloodFiltered = bloodFilter.Process(rawValue);
-                        double time = rawDataBuffer[i].X;
+                        double downsampledValue = downsampledBuffer[i].Y;
+                        double breathFiltered = breathFilter.Process(downsampledValue);
+                        double bloodFiltered = bloodFilter.Process(downsampledValue);
+                        double time = downsampledBuffer[i].X;
 
                         breathFilteredBuffer.Add(new DataPoint(time, breathFiltered));
                         bloodFilteredBuffer.Add(new DataPoint(time, bloodFiltered));
@@ -247,21 +365,61 @@ namespace 采样率验证
                 }
             }
 
-            MessageBox.Show($"滤波器参数已更新\n呼吸: {breathLowFreq:F2}-{breathHighFreq:F2} Hz\n血流: {bloodLowFreq:F1}-{bloodHighFreq:F1} Hz",
+            MessageBox.Show($"滤波器参数已更新\n呼吸: {breathLowFreq:F2}-{breathHighFreq:F2} Hz\n血流: {bloodLowFreq:F1}-{bloodHighFreq:F1} Hz\n采样率: 20Hz",
                           "成功", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+
+        /// <summary>
+        /// 降采样处理
+        /// </summary>
+        private void ProcessDownsample(double rawValue, DateTime timestamp)
+        {
+            downsampleAccumulator.Add(rawValue);
+
+            if (downsampleAccumulator.Count >= DownsampleFactor)
+            {
+                double average = downsampleAccumulator.Average();
+                double elapsedSeconds = (timestamp - downsampleStartTime).TotalSeconds;
+
+                lock (dataLock)
+                {
+                    downsampledBuffer.Add(new DataPoint(elapsedSeconds, average));
+
+                    double breathFiltered = breathFilter.Process(average);
+                    double bloodFiltered = bloodFilter.Process(average);
+
+                    breathFilteredBuffer.Add(new DataPoint(elapsedSeconds, breathFiltered));
+                    bloodFilteredBuffer.Add(new DataPoint(elapsedSeconds, bloodFiltered));
+
+                    if (downsampledBuffer.Count > 20000)
+                    {
+                        int removeCount = downsampledBuffer.Count - 10000;
+                        downsampledBuffer.RemoveRange(0, removeCount);
+                        breathFilteredBuffer.RemoveRange(0, removeCount);
+                        bloodFilteredBuffer.RemoveRange(0, removeCount);
+                    }
+                }
+
+                downsampleAccumulator.Clear();
+            }
         }
 
         private void ClearOldData()
         {
             lock (dataLock)
             {
-                if (rawDataBuffer.Count > 50000)
+                if (rawDataBuffer.Count > 100000)
                 {
-                    int removeCount = rawDataBuffer.Count - 10000;
+                    int removeCount = rawDataBuffer.Count - 50000;
                     rawDataBuffer.RemoveRange(0, removeCount);
+                }
+
+                if (downsampledBuffer.Count > 20000)
+                {
+                    int removeCount = downsampledBuffer.Count - 10000;
+                    downsampledBuffer.RemoveRange(0, removeCount);
                     breathFilteredBuffer.RemoveRange(0, removeCount);
                     bloodFilteredBuffer.RemoveRange(0, removeCount);
-                    Debug.WriteLine($"清理了 {removeCount} 个旧数据点");
                 }
             }
         }
@@ -278,63 +436,69 @@ namespace 采样率验证
             lock (dataLock)
             {
                 // 更新呼吸信号图表
-                breathSeries.Points.Clear();
                 if (breathFilteredBuffer.Count > 0)
                 {
-                    int startIndex = Math.Max(0, breathFilteredBuffer.Count - MaxDisplayPoints);
-                    for (int i = startIndex; i < breathFilteredBuffer.Count; i++)
+                    double latestTime = breathFilteredBuffer.Last().X;
+                    double startTime = Math.Max(0, latestTime - breathDisplayWindow);
+
+                    var breathXAxis = breathPlotModel.Axes.FirstOrDefault(a => a.Position == AxisPosition.Bottom) as LinearAxis;
+                    var breathYAxis = breathPlotModel.Axes.FirstOrDefault(a => a.Position == AxisPosition.Left) as LinearAxis;
+
+                    if (breathXAxis != null)
                     {
-                        breathSeries.Points.Add(breathFilteredBuffer[i]);
+                        breathXAxis.Minimum = startTime;
+                        breathXAxis.Maximum = latestTime;
                     }
 
-                    // 自动调整Y轴范围
-                    if (breathSeries.Points.Count > 10)
+                    if (breathYAxis != null)
                     {
-                        var yAxis = breathPlotModel.Axes[1];
-                        double minY = breathSeries.Points.Min(p => p.Y);
-                        double maxY = breathSeries.Points.Max(p => p.Y);
+                        // 使用存储的Y轴范围参数
+                        breathYAxis.Minimum = breathYCenter - breathYRange / 2;
+                        breathYAxis.Maximum = breathYCenter + breathYRange / 2;
+                    }
 
-                        if (Math.Abs(maxY - minY) < 0.1)
+                    // 更新数据
+                    breathSeries.Points.Clear();
+                    double cutoffTime = latestTime - breathDisplayWindow;
+                    foreach (var point in breathFilteredBuffer)
+                    {
+                        if (point.X >= cutoffTime)
                         {
-                            yAxis.Minimum = -1;
-                            yAxis.Maximum = 1;
-                        }
-                        else
-                        {
-                            double margin = Math.Max(Math.Abs(maxY - minY) * 0.2, 0.1);
-                            yAxis.Minimum = minY - margin;
-                            yAxis.Maximum = maxY + margin;
+                            breathSeries.Points.Add(point);
                         }
                     }
                 }
 
                 // 更新血流信号图表
-                bloodSeries.Points.Clear();
                 if (bloodFilteredBuffer.Count > 0)
                 {
-                    int startIndex = Math.Max(0, bloodFilteredBuffer.Count - MaxDisplayPoints);
-                    for (int i = startIndex; i < bloodFilteredBuffer.Count; i++)
+                    double latestTime = bloodFilteredBuffer.Last().X;
+                    double startTime = Math.Max(0, latestTime - bloodDisplayWindow);
+
+                    var bloodXAxis = bloodPlotModel.Axes.FirstOrDefault(a => a.Position == AxisPosition.Bottom) as LinearAxis;
+                    var bloodYAxis = bloodPlotModel.Axes.FirstOrDefault(a => a.Position == AxisPosition.Left) as LinearAxis;
+
+                    if (bloodXAxis != null)
                     {
-                        bloodSeries.Points.Add(bloodFilteredBuffer[i]);
+                        bloodXAxis.Minimum = startTime;
+                        bloodXAxis.Maximum = latestTime;
                     }
 
-                    // 自动调整Y轴范围
-                    if (bloodSeries.Points.Count > 10)
+                    if (bloodYAxis != null)
                     {
-                        var yAxis = bloodPlotModel.Axes[1];
-                        double minY = bloodSeries.Points.Min(p => p.Y);
-                        double maxY = bloodSeries.Points.Max(p => p.Y);
+                        // 使用存储的Y轴范围参数
+                        bloodYAxis.Minimum = bloodYCenter - bloodYRange / 2;
+                        bloodYAxis.Maximum = bloodYCenter + bloodYRange / 2;
+                    }
 
-                        if (Math.Abs(maxY - minY) < 0.1)
+                    // 更新数据
+                    bloodSeries.Points.Clear();
+                    double cutoffTime = latestTime - bloodDisplayWindow;
+                    foreach (var point in bloodFilteredBuffer)
+                    {
+                        if (point.X >= cutoffTime)
                         {
-                            yAxis.Minimum = -1;
-                            yAxis.Maximum = 1;
-                        }
-                        else
-                        {
-                            double margin = Math.Max(Math.Abs(maxY - minY) * 0.2, 0.1);
-                            yAxis.Minimum = minY - margin;
-                            yAxis.Maximum = maxY + margin;
+                            bloodSeries.Points.Add(point);
                         }
                     }
                 }
@@ -349,8 +513,8 @@ namespace 采样率验证
         {
             Dispatcher.Invoke(() =>
             {
-                txtDataCount.Text = $"数据点数: {totalDataPoints:N0}";
-                txtDataRate.Text = $"采样率: {currentSamplingRate:F0} Hz";
+                txtDataCount.Text = $"原始点数: {totalDataPoints:N0}";
+                txtDataRate.Text = $"原始采样率: {currentSamplingRate:F0} Hz";
             });
         }
 
@@ -398,7 +562,6 @@ namespace 采样率验证
                 string portName = cmbPorts.SelectedItem.ToString();
                 int baudRate = int.Parse((cmbBaudRate.SelectedItem as ComboBoxItem)?.Content.ToString());
 
-                // 创建串口对象
                 serialPort = new SerialPort(portName, baudRate)
                 {
                     ReadBufferSize = 65536,
@@ -417,14 +580,17 @@ namespace 采样率验证
                 lock (dataLock)
                 {
                     rawDataBuffer.Clear();
+                    downsampledBuffer.Clear();
                     breathFilteredBuffer.Clear();
                     bloodFilteredBuffer.Clear();
+                    downsampleAccumulator.Clear();
                     sampleTimes.Clear();
                     totalDataPoints = 0;
                     lastDataCount = 0;
                     currentSamplingRate = 0;
                 }
 
+                downsampleStartTime = DateTime.Now;
                 dataStopwatch.Restart();
 
                 // 启动数据接收线程
@@ -503,19 +669,14 @@ namespace 采样率验证
                         continue;
                     }
 
-                    // 读取数据
                     int bytesRead = Math.Min(bytesToRead, buffer.Length);
                     serialPort.Read(buffer, 0, bytesRead);
                     string data = Encoding.ASCII.GetString(buffer, 0, bytesRead);
 
-                    // 处理数据行
                     lineBuffer.Append(data);
                     string allData = lineBuffer.ToString();
-
-                    // 分割行
                     string[] lines = allData.Split(new[] { '\r', '\n' }, StringSplitOptions.None);
 
-                    // 处理完整行
                     for (int i = 0; i < lines.Length - 1; i++)
                     {
                         string line = lines[i].Trim();
@@ -525,11 +686,8 @@ namespace 采样率验证
                         }
                     }
 
-                    // 保留不完整行
                     lineBuffer.Clear();
                     lineBuffer.Append(lines[lines.Length - 1]);
-
-                    // 计算实时采样率
                     CalculateSamplingRate();
                 }
                 catch (Exception ex)
@@ -547,47 +705,32 @@ namespace 采样率验证
         {
             try
             {
-                // 清理数据
                 string cleanLine = line.Trim();
                 cleanLine = Regex.Replace(cleanLine, @"[^\x20-\x7E]", "");
 
                 if (string.IsNullOrWhiteSpace(cleanLine)) return;
 
-                // 尝试解析为数字
                 if (double.TryParse(cleanLine, out double rawValue))
                 {
                     DateTime currentTime = DateTime.Now;
 
                     lock (dataLock)
                     {
-                        // 应用滤波器
-                        double breathFiltered = breathFilter.Process(rawValue);
-                        double bloodFiltered = bloodFilter.Process(rawValue);
-
-                        // 计算时间（相对于开始时间）
                         double elapsedSeconds = (currentTime - startTime).TotalSeconds;
-
-                        // 存储数据
                         rawDataBuffer.Add(new DataPoint(elapsedSeconds, rawValue));
-                        breathFilteredBuffer.Add(new DataPoint(elapsedSeconds, breathFiltered));
-                        bloodFilteredBuffer.Add(new DataPoint(elapsedSeconds, bloodFiltered));
-
+                        ProcessDownsample(rawValue, currentTime);
                         totalDataPoints++;
 
-                        // 记录采样时间
                         sampleTimes.Enqueue(currentTime);
                         if (sampleTimes.Count > SampleWindow)
                         {
                             sampleTimes.Dequeue();
                         }
 
-                        // 限制缓冲区大小
                         if (rawDataBuffer.Count > 100000)
                         {
-                            int removeCount = rawDataBuffer.Count - MaxDisplayPoints;
+                            int removeCount = rawDataBuffer.Count - MaxDisplayPoints * 5;
                             rawDataBuffer.RemoveRange(0, removeCount);
-                            breathFilteredBuffer.RemoveRange(0, removeCount);
-                            bloodFilteredBuffer.RemoveRange(0, removeCount);
                         }
                     }
                 }
@@ -613,7 +756,6 @@ namespace 采样率验证
                     }
                 }
 
-                // 备选计算方法：基于数据增长速率
                 if (dataStopwatch.Elapsed.TotalSeconds > 0.1)
                 {
                     double elapsedSeconds = dataStopwatch.Elapsed.TotalSeconds;
@@ -624,14 +766,12 @@ namespace 采样率验证
                     {
                         double instantRate = dataIncrement / elapsedSeconds;
 
-                        // 平滑采样率显示
                         if (currentSamplingRate == 0)
                         {
                             currentSamplingRate = instantRate;
                         }
                         else
                         {
-                            // 低通滤波平滑
                             currentSamplingRate = 0.7 * currentSamplingRate + 0.3 * instantRate;
                         }
                     }

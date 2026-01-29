@@ -6,7 +6,7 @@
         xmlns:oxy="http://oxyplot.org/wpf"
         mc:Ignorable="d"
         Title="呼吸信号监视器" 
-        Height="700" Width="1200"
+        Height="1300" Width="1800"
         WindowStartupLocation="CenterScreen">
 
     <Window.Resources>
